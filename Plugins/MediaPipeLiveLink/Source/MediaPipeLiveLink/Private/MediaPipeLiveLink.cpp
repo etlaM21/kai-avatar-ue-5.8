@@ -2,13 +2,15 @@
 #include "MediaPipeLiveLinkSource.h"
 #include "Features/IModularFeatures.h"
 #include "ILiveLinkClient.h"
+#include "LiveLinkClientReference.h"
 #include "Misc/CoreDelegates.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogMediaPipeLiveLink, Log, All);
 
 #define LOCTEXT_NAMESPACE "FMediaPipeLiveLinkModule"
 
 void FMediaPipeLiveLinkModule::StartupModule()
 {
-    // The Live Link client only exists once the engine is up.
     PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FMediaPipeLiveLinkModule::AddDefaultSource);
 }
 
@@ -17,22 +19,28 @@ void FMediaPipeLiveLinkModule::ShutdownModule()
     FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
 }
 
-// Live Link does not remember sources between editor sessions (only a preset would), so
-// without this the receiver had to be added by hand every time, and until then nothing
-// listened on 9001. Adds one receiver on 127.0.0.1:9001 unless one of ours already exists.
 void FMediaPipeLiveLinkModule::AddDefaultSource()
 {
-    IModularFeatures& Features = IModularFeatures::Get();
-    if (!Features.IsModularFeatureAvailable(ILiveLinkClient::ModularFeatureName)) return;
-    ILiveLinkClient& Client = Features.GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName);
+    // Diagnostic: more than 1 means another module registered under "LiveLinkClient".
+    UE_LOG(LogMediaPipeLiveLink, Log, TEXT("LiveLinkClient modular feature implementations: %d"),
+        IModularFeatures::Get().GetModularFeatureImplementationCount(ILiveLinkClient::ModularFeatureName));
 
-    const FString OurType(FMediaPipeLiveLinkSource::SourceTypeName);
-    for (const FGuid& SourceGuid : Client.GetSources())
+    // Ask the LiveLink module for its own client instead of taking whatever
+    // is registered first under the modular feature name.
+    ILiveLinkClient* Client = FLiveLinkClientReference().GetClient();
+    if (!Client)
     {
-        if (Client.GetSourceType(SourceGuid).ToString() == OurType) return;
+        UE_LOG(LogMediaPipeLiveLink, Warning, TEXT("No Live Link client yet, default source not added."));
+        return;
     }
 
-    Client.AddSource(MakeShared<FMediaPipeLiveLinkSource>(FMediaPipeLiveLinkSettings()));
+    const FString OurType(FMediaPipeLiveLinkSource::SourceTypeName);
+    for (const FGuid& SourceGuid : Client->GetSources())
+    {
+        if (Client->GetSourceType(SourceGuid).ToString() == OurType) return;
+    }
+
+    Client->AddSource(MakeShared<FMediaPipeLiveLinkSource>(FMediaPipeLiveLinkSettings()));
 }
 
 #undef LOCTEXT_NAMESPACE
